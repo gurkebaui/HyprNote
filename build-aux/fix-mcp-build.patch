@@ -1,0 +1,35 @@
+diff --git a/crates/rnote-engine/src/store/stroke_comp.rs b/crates/rnote-engine/src/store/stroke_comp.rs
+index 1111111..2222222 100644
+--- a/crates/rnote-engine/src/store/stroke_comp.rs
++++ b/crates/rnote-engine/src/store/stroke_comp.rs
+@@ -71,7 +71,7 @@ impl StrokeStore {
+     /// Returns all stroke keys in rendering order.
+-    pub(crate) fn stroke_keys_as_rendered(&self) -> Vec<StrokeKey> {
++    pub fn stroke_keys_as_rendered(&self) -> Vec<StrokeKey> {
+         self.stroke_keys_as_rendered
+             .iter()
+             .copied()
+diff --git a/crates/rnote-ui/src/mcp.rs b/crates/rnote-ui/src/mcp.rs
+index 3333333..4444444 100644
+--- a/crates/rnote-ui/src/mcp.rs
++++ b/crates/rnote-ui/src/mcp.rs
+@@ -52,8 +52,9 @@ pub fn start_mcp_server(app: &app::RnApp) {
+     std::thread::spawn(move || {
+         for stream in listener.incoming() {
+             if let Ok(stream) = stream {
+-                let app_weak = app_weak.clone();
+-                std::thread::spawn(move || handle_client(stream, app_weak));
++                let app_send_weak = app_send_weak.clone();
++                std::thread::spawn(move || handle_client(stream, app_send_weak));
+             }
+         }
+     });
+@@ -91,9 +92,10 @@ fn send_main_request(req: McpRequest, app_weak: &glib::WeakRef<app::RnApp>) -> M
+     let (tx, rx) = std::sync::mpsc::channel();
++    let app_send_weak = app_weak.downgrade();
+     glib::MainContext::default().invoke(move || {
+-        let resp = handle_request_on_main(&req, &app_weak);
++        let app_weak = app_send_weak.upgrade();
++        let resp = handle_request_on_main(&req, &app_weak);
+         let _ = tx.send(resp);
+     });
