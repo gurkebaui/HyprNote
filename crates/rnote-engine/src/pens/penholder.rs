@@ -362,7 +362,7 @@ impl PenHolder {
         _now: Instant,
         engine_view: &mut EngineViewMut,
     ) -> (EventPropagation, WidgetFlags) {
-        const MOVE_VIEW_FACTOR: f64 = 0.33;
+        const FAST_SCROLL_VIEW_FACTOR: f64 = 0.85;
         let mut widget_flags = WidgetFlags::default();
 
         let propagate = match event {
@@ -377,81 +377,45 @@ impl PenHolder {
             } => match keyboard_key {
                 KeyboardKey::NavUp => {
                     let nudge_amount = if modifier_keys.contains(&ModifierKey::KeyboardCtrl) {
-                        engine_view.camera.size()[1]
+                        engine_view.camera.size()[1] * 2.0
                     } else {
-                        engine_view.camera.size()[1] * MOVE_VIEW_FACTOR
+                        engine_view.camera.size()[1] * FAST_SCROLL_VIEW_FACTOR
                     };
-                    widget_flags |= engine_view.camera.nudge_by(
-                        nudge_amount,
-                        NudgeDirection::North,
-                        engine_view.document,
-                    );
-                    engine_view.store.regenerate_rendering_in_viewport_threaded(
-                        engine_view.tasks_tx.clone(),
-                        false,
-                        engine_view.camera.viewport(),
-                        engine_view.camera.image_scale(),
-                    );
+                    widget_flags |=
+                        nudge_viewport(engine_view, nudge_amount, NudgeDirection::North);
 
                     EventPropagation::Stop
                 }
                 KeyboardKey::NavDown => {
                     let nudge_amount = if modifier_keys.contains(&ModifierKey::KeyboardCtrl) {
-                        engine_view.camera.size()[1]
+                        engine_view.camera.size()[1] * 2.0
                     } else {
-                        engine_view.camera.size()[1] * MOVE_VIEW_FACTOR
+                        engine_view.camera.size()[1] * FAST_SCROLL_VIEW_FACTOR
                     };
-                    widget_flags |= engine_view.camera.nudge_by(
-                        nudge_amount,
-                        NudgeDirection::South,
-                        engine_view.document,
-                    );
-                    engine_view.store.regenerate_rendering_in_viewport_threaded(
-                        engine_view.tasks_tx.clone(),
-                        false,
-                        engine_view.camera.viewport(),
-                        engine_view.camera.image_scale(),
-                    );
+                    widget_flags |=
+                        nudge_viewport(engine_view, nudge_amount, NudgeDirection::South);
 
                     EventPropagation::Stop
                 }
                 KeyboardKey::NavLeft => {
-                    let nudge_amount = if modifier_keys.contains(&ModifierKey::KeyboardCtrl) {
-                        engine_view.camera.size()[0]
+                    if modifier_keys.contains(&ModifierKey::KeyboardCtrl) {
+                        let nudge_amount = engine_view.camera.size()[0];
+                        widget_flags |=
+                            nudge_viewport(engine_view, nudge_amount, NudgeDirection::West);
                     } else {
-                        engine_view.camera.size()[0] * MOVE_VIEW_FACTOR
-                    };
-                    widget_flags |= engine_view.camera.nudge_by(
-                        nudge_amount,
-                        NudgeDirection::West,
-                        engine_view.document,
-                    );
-                    engine_view.store.regenerate_rendering_in_viewport_threaded(
-                        engine_view.tasks_tx.clone(),
-                        false,
-                        engine_view.camera.viewport(),
-                        engine_view.camera.image_scale(),
-                    );
+                        widget_flags |= jump_page_relative(engine_view, -1);
+                    }
 
                     EventPropagation::Stop
                 }
                 KeyboardKey::NavRight => {
-                    let nudge_amount = if modifier_keys.contains(&ModifierKey::KeyboardCtrl) {
-                        engine_view.camera.size()[0]
+                    if modifier_keys.contains(&ModifierKey::KeyboardCtrl) {
+                        let nudge_amount = engine_view.camera.size()[0];
+                        widget_flags |=
+                            nudge_viewport(engine_view, nudge_amount, NudgeDirection::East);
                     } else {
-                        engine_view.camera.size()[0] * MOVE_VIEW_FACTOR
-                    };
-                    widget_flags |= engine_view.camera.nudge_by(
-                        nudge_amount,
-                        NudgeDirection::East,
-                        engine_view.document,
-                    );
-                    engine_view.store.regenerate_rendering_in_viewport_threaded(
-                        engine_view.tasks_tx.clone(),
-                        false,
-                        engine_view.camera.viewport(),
-                        engine_view.camera.image_scale(),
-                    );
+                        widget_flags |= jump_page_relative(engine_view, 1);
+                    }
 
                     EventPropagation::Stop
                 }
@@ -535,5 +499,284 @@ fn new_pen(pen_style: PenStyle) -> Pen {
         PenStyle::Eraser => Pen::Eraser(Eraser::default()),
         PenStyle::Selector => Pen::Selector(Selector::default()),
         PenStyle::Tools => Pen::Tools(Tools::default()),
+    }
+}
+
+fn nudge_viewport(
+    engine_view: &mut EngineViewMut,
+    amount: f64,
+    direction: NudgeDirection,
+) -> WidgetFlags {
+    let widget_flags = if matches!(direction, NudgeDirection::North | NudgeDirection::South)
+        && let Some((min_y, max_y)) = crate::Engine::semi_infinite_vertical_scroll_limits_for(
+            engine_view.document,
+            engine_view.store,
+            engine_view.camera,
+        ) {
+        let offset = engine_view.camera.offset();
+        let step = if direction == NudgeDirection::North {
+            -amount
+        } else {
+            amount
+        };
+        let new_y = if step > 0.0 {
+            (offset.y + step).min(max_y.max(offset.y))
+        } else {
+            (offset.y + step).max(min_y.min(offset.y))
+        };
+        engine_view
+            .camera
+            .set_offset(Vector2::new(offset.x, new_y), engine_view.document)
+    } else {
+        engine_view
+            .camera
+            .nudge_by(amount, direction, engine_view.document)
+    };
+    engine_view.store.regenerate_rendering_in_viewport_threaded(
+        engine_view.tasks_tx.clone(),
+        false,
+        engine_view.camera.viewport(),
+        engine_view.camera.image_scale(),
+    );
+    widget_flags
+}
+
+fn jump_page_relative(engine_view: &mut EngineViewMut, delta: isize) -> WidgetFlags {
+    let pages =
+        crate::Engine::navigation_pages_bounds_for(engine_view.document, engine_view.store);
+    if pages.is_empty() {
+        return WidgetFlags::default();
+    }
+    let center = engine_view.camera.viewport().center();
+    let current_idx = pages
+        .iter()
+        .position(|p| p.contains_local_point(center.into()))
+        .unwrap_or_else(|| {
+            pages
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    let da = (a.center() - center).length_squared();
+                    let db = (b.center() - center).length_squared();
+                    da.total_cmp(&db)
+                })
+                .map(|(idx, _)| idx)
+                .unwrap_or(0)
+        });
+    let target_idx = (current_idx as isize + delta).clamp(0, (pages.len() - 1) as isize) as usize;
+    let page = pages[target_idx];
+    let zoom = engine_view.camera.zoom();
+    let view_w = engine_view.camera.size()[0];
+
+    let x = if page.extents()[0] * zoom <= view_w {
+        (page.center()[0] * zoom) - view_w * 0.5
+    } else {
+        (page.mins[0] - crate::Document::SHADOW_WIDTH) * zoom
+    };
+    let y = (page.mins[1] - crate::Document::SHADOW_WIDTH) * zoom;
+
+    let widget_flags = engine_view
+        .camera
+        .set_offset(Vector2::new(x, y), engine_view.document);
+    engine_view.store.regenerate_rendering_in_viewport_threaded(
+        engine_view.tasks_tx.clone(),
+        false,
+        engine_view.camera.viewport(),
+        engine_view.camera.image_scale(),
+    );
+    widget_flags
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Engine;
+    use crate::document::Layout;
+    use std::collections::HashSet;
+
+    #[test]
+    fn arrow_left_right_jumps_pages_and_up_down_scrolls_fast() {
+        let mut engine = Engine::default();
+        engine.document.config.layout = Layout::FixedSize;
+        engine.document.height = engine.document.config.format.height() * 3.0;
+        let _ = engine.camera.set_size(Vector2::new(800.0, 600.0));
+        let _ = engine.go_to_page(1, Some(800.0));
+        assert_eq!(engine.current_page_info().0, 1);
+
+        let _ = engine.handle_pen_event(
+            PenEvent::KeyPressed {
+                keyboard_key: KeyboardKey::NavRight,
+                modifier_keys: HashSet::new(),
+            },
+            None,
+            Instant::now(),
+        );
+        assert_eq!(engine.current_page_info().0, 2);
+
+        let _ = engine.handle_pen_event(
+            PenEvent::KeyPressed {
+                keyboard_key: KeyboardKey::NavRight,
+                modifier_keys: HashSet::new(),
+            },
+            None,
+            Instant::now(),
+        );
+        assert_eq!(engine.current_page_info().0, 3);
+
+        let _ = engine.handle_pen_event(
+            PenEvent::KeyPressed {
+                keyboard_key: KeyboardKey::NavLeft,
+                modifier_keys: HashSet::new(),
+            },
+            None,
+            Instant::now(),
+        );
+        assert_eq!(engine.current_page_info().0, 2);
+
+        let y_before = engine.camera.offset().y;
+        let _ = engine.handle_pen_event(
+            PenEvent::KeyPressed {
+                keyboard_key: KeyboardKey::NavDown,
+                modifier_keys: HashSet::new(),
+            },
+            None,
+            Instant::now(),
+        );
+        let y_after_down = engine.camera.offset().y;
+        assert!((y_after_down - y_before - 600.0 * 0.85).abs() < 1e-6);
+
+        let _ = engine.handle_pen_event(
+            PenEvent::KeyPressed {
+                keyboard_key: KeyboardKey::NavUp,
+                modifier_keys: HashSet::new(),
+            },
+            None,
+            Instant::now(),
+        );
+        assert!((engine.camera.offset().y - y_before).abs() < 1e-6);
+    }
+
+    #[test]
+    fn semi_infinite_arrow_navigation_uses_only_written_pages() {
+        use crate::strokes::{ShapeStroke, Stroke};
+        use rnote_compose::Shape;
+        use rnote_compose::Style;
+        use rnote_compose::shapes::Line;
+
+        let mut engine = Engine::default();
+        engine.document.config.layout = Layout::SemiInfinite;
+        let format_w = engine.document.config.format.width();
+        let format_h = engine.document.config.format.height();
+        engine.document.width = format_w * 3.0;
+        engine.document.height = format_h * 4.0;
+        let _ = engine.camera.set_size(Vector2::new(800.0, 600.0));
+
+        // Written stroke on page (0, 0) and page (0, 2); other pages remain empty padding.
+        let s1 = ShapeStroke::new(
+            Shape::Line(Line {
+                start: Vector2::new(100.0, 100.0),
+                end: Vector2::new(200.0, 150.0),
+            }),
+            Style::default(),
+        );
+        let s2 = ShapeStroke::new(
+            Shape::Line(Line {
+                start: Vector2::new(100.0, format_h * 2.0 + 100.0),
+                end: Vector2::new(200.0, format_h * 2.0 + 150.0),
+            }),
+            Style::default(),
+        );
+        engine.store.insert_stroke(Stroke::ShapeStroke(s1), None);
+        engine.store.insert_stroke(Stroke::ShapeStroke(s2), None);
+
+        let _ = engine.go_to_page(1, Some(800.0));
+        assert_eq!(engine.current_page_info(), (1, 2));
+
+        let _ = engine.handle_pen_event(
+            PenEvent::KeyPressed {
+                keyboard_key: KeyboardKey::NavRight,
+                modifier_keys: HashSet::new(),
+            },
+            None,
+            Instant::now(),
+        );
+        assert_eq!(engine.current_page_info(), (2, 2));
+        assert!(engine.camera.viewport().mins[1] >= format_h * 1.5);
+
+        // Further right stays on page 2 instead of jumping into empty padding pages.
+        let _ = engine.handle_pen_event(
+            PenEvent::KeyPressed {
+                keyboard_key: KeyboardKey::NavRight,
+                modifier_keys: HashSet::new(),
+            },
+            None,
+            Instant::now(),
+        );
+        assert_eq!(engine.current_page_info(), (2, 2));
+
+        // Vertical arrow scrolling stops at the bottom of the last written row (row 2).
+        for _ in 0..10 {
+            let _ = engine.handle_pen_event(
+                PenEvent::KeyPressed {
+                    keyboard_key: KeyboardKey::NavDown,
+                    modifier_keys: HashSet::new(),
+                },
+                None,
+                Instant::now(),
+            );
+        }
+        let max_expected_y =
+            (format_h * 3.0 + crate::Document::SHADOW_WIDTH) * engine.camera.total_zoom() - 600.0;
+        assert!(engine.camera.offset().y <= max_expected_y + 1e-6);
+    }
+
+    #[test]
+    fn semi_infinite_renders_only_up_to_next_empty_page() {
+        use crate::strokes::{ShapeStroke, Stroke};
+        use rnote_compose::Shape;
+        use rnote_compose::Style;
+        use rnote_compose::shapes::Line;
+
+        let mut engine = Engine::default();
+        engine.document.config.layout = Layout::SemiInfinite;
+        let format_w = engine.document.config.format.width();
+        let format_h = engine.document.config.format.height();
+        let _ = engine.camera.set_size(Vector2::new(800.0, 600.0));
+
+        // Empty document: sized to a single empty page.
+        let _ = engine.doc_resize_autoexpand();
+        assert!((engine.document.width - format_w).abs() < 1e-6);
+        assert!((engine.document.height - format_h).abs() < 1e-6);
+
+        // Stroke on page (0, 0): expands to one empty page to the right and bottom.
+        let s1 = ShapeStroke::new(
+            Shape::Line(Line {
+                start: Vector2::new(100.0, 100.0),
+                end: Vector2::new(200.0, 150.0),
+            }),
+            Style::default(),
+        );
+        engine.store.insert_stroke(Stroke::ShapeStroke(s1), None);
+        let _ = engine.doc_resize_autoexpand();
+        assert!((engine.document.width - format_w * 2.0).abs() < 1e-6);
+        assert!((engine.document.height - format_h * 2.0).abs() < 1e-6);
+
+        // Panning/scrolling far down/right must not expand additional empty pages.
+        let _ = engine.camera_set_offset_expand(Vector2::new(format_w * 5.0, format_h * 5.0));
+        assert!((engine.document.width - format_w * 2.0).abs() < 1e-6);
+        assert!((engine.document.height - format_h * 2.0).abs() < 1e-6);
+
+        // Stroke on page (0, 2): expands height only up to page (0, 3) (the next empty row).
+        let s2 = ShapeStroke::new(
+            Shape::Line(Line {
+                start: Vector2::new(100.0, format_h * 2.0 + 100.0),
+                end: Vector2::new(200.0, format_h * 2.0 + 150.0),
+            }),
+            Style::default(),
+        );
+        engine.store.insert_stroke(Stroke::ShapeStroke(s2), None);
+        let _ = engine.doc_resize_autoexpand();
+        assert!((engine.document.width - format_w * 2.0).abs() < 1e-6);
+        assert!((engine.document.height - format_h * 4.0).abs() < 1e-6);
     }
 }

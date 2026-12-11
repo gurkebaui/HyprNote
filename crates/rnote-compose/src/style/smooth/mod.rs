@@ -187,11 +187,14 @@ impl Composer<SmoothOptions> for Polyline {
                 &Into::<piet::Color>::into(color),
             );
         } else {
+            let line_join = match options.line_cap {
+                LineCap::Rounded => piet::LineJoin::Round,
+                LineCap::Straight => piet::LineJoin::Bevel,
+            };
             let style = options
                 .piet_stroke_style
                 .clone()
-                .line_cap(piet::LineCap::Butt)
-                .line_join(piet::LineJoin::Bevel);
+                .line_join(line_join);
             cx.stroke_styled(
                 self.outline_path(),
                 &Into::<piet::Color>::into(color),
@@ -225,11 +228,14 @@ impl Composer<SmoothOptions> for Polygon {
                 cx.fill(&outline_path, &Into::<piet::Color>::into(fill_color));
             }
             if let Some(color) = options.stroke_color {
+                let line_join = match options.line_cap {
+                    LineCap::Rounded => piet::LineJoin::Round,
+                    LineCap::Straight => piet::LineJoin::Bevel,
+                };
                 let style = options
                     .piet_stroke_style
                     .clone()
-                    .line_cap(piet::LineCap::Butt)
-                    .line_join(piet::LineJoin::Bevel);
+                    .line_join(line_join);
 
                 cx.stroke_styled(
                     &outline_path,

@@ -159,6 +159,58 @@ Available in Fixed-Size Document Layout.</property>
               </child>
             </object>
           </child>
+          <child>
+            <object class="GtkBox">
+              <property name="orientation">horizontal</property>
+              <property name="spacing">6</property>
+              <property name="hexpand">true</property>
+              <child>
+                <object class="GtkLabel">
+                  <property name="label" translatable="yes">Page</property>
+                  <property name="xalign">0.0</property>
+                  <property name="hexpand">true</property>
+                </object>
+              </child>
+              <child>
+                <object class="GtkBox">
+                  <style>
+                    <class name="linked" />
+                  </style>
+                  <property name="orientation">horizontal</property>
+                  <child>
+                    <object class="GtkButton" id="page_prev_button">
+                      <property name="icon_name">go-previous-symbolic</property>
+                      <property name="tooltip_text" translatable="yes">Previous Page</property>
+                    </object>
+                  </child>
+                  <child>
+                    <object class="GtkEntry" id="page_entry">
+                      <property name="width-chars">4</property>
+                      <property name="max-width-chars">5</property>
+                      <property name="xalign">0.5</property>
+                      <property name="input-purpose">digits</property>
+                      <property name="text">1</property>
+                      <property name="tooltip_text" translatable="yes">Current page — enter a page number and press Enter to jump</property>
+                    </object>
+                  </child>
+                  <child>
+                    <object class="GtkButton" id="page_next_button">
+                      <property name="icon_name">go-next-symbolic</property>
+                      <property name="tooltip_text" translatable="yes">Next Page</property>
+                    </object>
+                  </child>
+                </object>
+              </child>
+              <child>
+                <object class="GtkLabel" id="page_total_label">
+                  <property name="label">/ 1</property>
+                  <style>
+                    <class name="dim-label" />
+                  </style>
+                </object>
+              </child>
+            </object>
+          </child>
         </object>
       </child>
     </object>

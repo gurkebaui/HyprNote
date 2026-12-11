@@ -1,10 +1,11 @@
 // Imports
 use crate::appwindow::RnAppWindow;
 use gtk4::{
-    Button, CompositeTemplate, MenuButton, PopoverMenu, Widget, gio, glib, prelude::*,
-    subclass::prelude::*,
+    Button, CompositeTemplate, Entry, Label, MenuButton, PopoverMenu, Widget, gio, glib,
+    glib::clone, prelude::*, subclass::prelude::*,
 };
 use rnote_engine::Camera;
+use std::cell::Cell;
 
 mod imp {
     use super::*;
@@ -30,6 +31,16 @@ mod imp {
         pub(crate) zoom_real_width_button: TemplateChild<Button>,
         #[template_child]
         pub(crate) fixedsize_quickactions_box: TemplateChild<gtk4::Box>,
+        #[template_child]
+        pub(crate) page_prev_button: TemplateChild<Button>,
+        #[template_child]
+        pub(crate) page_entry: TemplateChild<Entry>,
+        #[template_child]
+        pub(crate) page_next_button: TemplateChild<Button>,
+        #[template_child]
+        pub(crate) page_total_label: TemplateChild<Label>,
+        pub(crate) current_page: Cell<usize>,
+        pub(crate) total_pages: Cell<usize>,
     }
 
     #[glib::object_subclass]
@@ -97,10 +108,68 @@ impl RnCanvasMenu {
         self.imp().fixedsize_quickactions_box.get()
     }
 
-    pub(crate) fn init(&self, _appwindow: &RnAppWindow) {
+    pub(crate) fn init(&self, appwindow: &RnAppWindow) {
         self.imp()
             .zoom_reset_button
             .set_label(format!("{:.0}%", (100.0 * Camera::ZOOM_DEFAULT).round()).as_str());
+
+        self.imp().page_entry.connect_activate(clone!(
+            #[weak]
+            appwindow,
+            move |entry| {
+                let Ok(page) = entry.text().trim().parse::<usize>() else {
+                    return;
+                };
+                if page >= 1 {
+                    appwindow.jump_to_page(page);
+                }
+            }
+        ));
+
+        self.imp().page_prev_button.connect_clicked(clone!(
+            #[weak(rename_to = menu)]
+            self,
+            #[weak]
+            appwindow,
+            move |_| {
+                let target = menu.imp().current_page.get().saturating_sub(1).max(1);
+                appwindow.jump_to_page(target);
+            }
+        ));
+
+        self.imp().page_next_button.connect_clicked(clone!(
+            #[weak(rename_to = menu)]
+            self,
+            #[weak]
+            appwindow,
+            move |_| {
+                let total = menu.imp().total_pages.get().max(1);
+                let target = (menu.imp().current_page.get() + 1).min(total);
+                appwindow.jump_to_page(target);
+            }
+        ));
+
+        self.imp().popovermenu.connect_show(clone!(
+            #[weak]
+            appwindow,
+            move |_| {
+                if let Some(canvas) = appwindow.active_tab_canvas() {
+                    appwindow.refresh_page_indicators(&canvas);
+                }
+            }
+        ));
+    }
+
+    pub(crate) fn refresh_page_indicator(&self, current: usize, total: usize) {
+        let imp = self.imp();
+        imp.current_page.set(current);
+        imp.total_pages.set(total);
+        imp.page_total_label.set_text(&format!("/ {total}"));
+        if !imp.page_entry.has_focus() {
+            imp.page_entry.set_text(&current.to_string());
+        }
+        imp.page_prev_button.set_sensitive(current > 1);
+        imp.page_next_button.set_sensitive(current < total);
     }
 
     pub(crate) fn refresh_zoom_reset_label(&self, zoom: f64) {

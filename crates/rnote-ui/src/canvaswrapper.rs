@@ -13,7 +13,7 @@ use rnote_engine::Camera;
 use rnote_engine::ext::GraphenePointExt;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Default)]
 struct Connections {
@@ -344,6 +344,9 @@ mod imp {
 
         fn setup_input(&self) {
             let obj = self.obj();
+            // Suppress ordinary scroll handling briefly after a pinch gesture:
+            // GTK can deliver a few scroll events before the zoom is recognized.
+            let last_pinch_end: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
 
             {
                 self.pointer_motion_controller.connect_motion(clone!(
@@ -369,6 +372,8 @@ mod imp {
             // zoom scrolling with <ctrl> + scroll
             {
                 self.canvas_zoom_scroll_controller.connect_scroll(clone!(
+                    #[strong]
+                    last_pinch_end,
                     #[weak(rename_to=canvaswrapper)]
                     obj,
                     #[upgrade_or]
@@ -376,8 +381,35 @@ mod imp {
                     move |controller, _, dy| {
                         let modifiers = controller.current_event_state();
 
+                        // A pinch may leak a few scroll events; ignore them so a
+                        // single gesture cannot jump many pages.
+                        if last_pinch_end
+                            .get()
+                            .is_some_and(|instant| instant.elapsed() < Duration::from_millis(250))
+                        {
+                            return glib::Propagation::Stop;
+                        }
+
                         if !modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
-                            return glib::Propagation::Proceed;
+                            if modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
+                                return glib::Propagation::Proceed;
+                            }
+                            // Controlled panning instead of the ScrolledWindow's
+                            // page-sized, kinetic jumps.
+                            let canvas = canvaswrapper.canvas();
+                            let step = match controller.unit() {
+                                gdk::ScrollUnit::Wheel => dy.clamp(-4.0, 4.0) * 125.0,
+                                gdk::ScrollUnit::Surface => dy.clamp(-60.0, 60.0) * 1.45,
+                                _ => dy.clamp(-4.0, 4.0) * 48.0,
+                            };
+                            let offset = canvas.engine_ref().camera.offset();
+                            let new_offset = Vector2::new(offset.x, offset.y + step);
+                            let mut widget_flags =
+                                canvas.engine_mut().camera_set_offset_expand(new_offset);
+                            widget_flags |=
+                                canvas.engine_mut().update_rendering_current_viewport();
+                            canvas.emit_handle_widget_flags(widget_flags);
+                            return glib::Propagation::Stop;
                         }
 
                         // workaround for https://gitlab.gnome.org/GNOME/gtk/-/issues/187
@@ -623,9 +655,12 @@ mod imp {
                 ));
 
                 self.canvas_zoom_gesture.connect_end(clone!(
+                    #[strong]
+                    last_pinch_end,
                     #[weak(rename_to=canvaswrapper)]
                     obj,
                     move |_gesture, _event_sequence| {
+                        last_pinch_end.set(Some(Instant::now()));
                         // workaround for https://gitlab.gnome.org/GNOME/gtk/-/issues/187
                         canvaswrapper.imp().workaround_restore_kinetic_scrolling();
 
@@ -640,9 +675,12 @@ mod imp {
                 ));
 
                 self.canvas_zoom_gesture.connect_cancel(clone!(
+                    #[strong]
+                    last_pinch_end,
                     #[weak(rename_to=canvaswrapper)]
                     obj,
                     move |_gesture, _event_sequence| {
+                        last_pinch_end.set(Some(Instant::now()));
                         // workaround for https://gitlab.gnome.org/GNOME/gtk/-/issues/187
                         canvaswrapper.imp().workaround_restore_kinetic_scrolling();
 

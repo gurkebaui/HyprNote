@@ -732,13 +732,6 @@ impl Engine {
         let (oneshot_sender, oneshot_receiver) = oneshot::channel::<anyhow::Result<Vec<u8>>>();
         let mut doc_pages_export_prefs = self.config.read().export_prefs.doc_pages_export_prefs;
         doc_pages_export_prefs.export_format = DocPagesExportFormat::Png;
-        let scale = if bitmap_scalefactor.is_finite() {
-            bitmap_scalefactor
-        } else {
-            0.5
-        };
-        doc_pages_export_prefs.bitmap_scalefactor = scale.clamp(0.1, 3.0);
-
         let pages = crate::page_html::page_bounds_list(self);
         let Some(&page_bounds) = pages.get(page_index) else {
             let _ = oneshot_sender.send(Err(anyhow::anyhow!(
@@ -753,14 +746,21 @@ impl Engine {
         let page_content = self
             .stroke_content_from_sorted_keys(keys)
             .with_bounds(page_bounds);
+        let requested_scale = if bitmap_scalefactor.is_finite() {
+            bitmap_scalefactor
+        } else {
+            1.0
+        };
 
         rayon::spawn(move || {
             let result = || -> anyhow::Result<Vec<u8>> {
                 use p2d::bounding_volume::BoundingVolume;
-                let bounds = page_content
-                    .bounds()
-                    .ok_or_else(|| anyhow::anyhow!("Page {page_index} has no bounds."))?
-                    .loosened(DocPagesExportPrefs::MARGIN);
+                let bounds = page_bounds.loosened(DocPagesExportPrefs::MARGIN);
+                // Cap pixel dimensions so large/zoomed pages never trigger Cairo NoMemory.
+                const MAX_PAGE_PNG_DIM: f64 = 4096.0;
+                let max_extent = bounds.extents()[0].max(bounds.extents()[1]).max(1.0);
+                let max_safe_scale = (MAX_PAGE_PNG_DIM / max_extent).min(3.0);
+                let scale = requested_scale.clamp(0.1, max_safe_scale.max(0.1));
                 crate::Image::gen_with_cairo(
                     |cairo_cx| {
                         page_content.draw_to_cairo(
@@ -769,11 +769,11 @@ impl Engine {
                             doc_pages_export_prefs.with_pattern,
                             doc_pages_export_prefs.optimize_printing,
                             DocPagesExportPrefs::MARGIN,
-                            doc_pages_export_prefs.bitmap_scalefactor,
+                            scale,
                         )
                     },
                     bounds,
-                    doc_pages_export_prefs.bitmap_scalefactor,
+                    scale,
                 )?
                 .into_encoded_bytes(
                     image::ImageFormat::Png,

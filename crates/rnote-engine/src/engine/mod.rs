@@ -591,14 +591,18 @@ impl Engine {
     }
 
     /// Generate bounds for each page on the document which contains content.
-    pub fn pages_bounds_w_content(&self, split_order: SplitOrder) -> Vec<Aabb> {
-        let doc_bounds = self.document.bounds();
-        let keys = self.store.stroke_keys_as_rendered();
+    pub(crate) fn pages_bounds_w_content_for(
+        document: &Document,
+        store: &StrokeStore,
+        split_order: SplitOrder,
+    ) -> Vec<Aabb> {
+        let doc_bounds = document.bounds();
+        let keys = store.stroke_keys_as_rendered();
 
-        let strokes_bounds = self.store.strokes_bounds(&keys);
+        let strokes_bounds = store.strokes_bounds(&keys);
 
         let pages_bounds = doc_bounds
-            .split_extended_origin_aligned(self.document.config.format.size(), split_order)
+            .split_extended_origin_aligned(document.config.format.size(), split_order)
             .into_iter()
             .filter(|page_bounds| {
                 // Filter the pages out that don't intersect with any stroke
@@ -613,10 +617,65 @@ impl Engine {
 
         if pages_bounds.is_empty() {
             // If no page has content, return the origin page
-            vec![Aabb::new(Vector2::ZERO, self.document.config.format.size())]
+            vec![Aabb::new(Vector2::ZERO, document.config.format.size())]
         } else {
             pages_bounds
         }
+    }
+
+    /// Generate bounds for each page on the document which contains content.
+    pub fn pages_bounds_w_content(&self, split_order: SplitOrder) -> Vec<Aabb> {
+        Self::pages_bounds_w_content_for(&self.document, &self.store, split_order)
+    }
+
+    /// Returns the page bounds used for navigation and page indicators.
+    ///
+    /// In semi-infinite layouts only pages with content (or the origin page if empty) are included.
+    pub(crate) fn navigation_pages_bounds_for(
+        document: &Document,
+        store: &StrokeStore,
+    ) -> Vec<Aabb> {
+        if document.config.layout == Layout::SemiInfinite {
+            Self::pages_bounds_w_content_for(document, store, SplitOrder::RowMajor)
+        } else {
+            document.pages_bounds(SplitOrder::RowMajor)
+        }
+    }
+
+    /// Returns the page bounds used for navigation and page indicators.
+    pub fn navigation_pages_bounds(&self) -> Vec<Aabb> {
+        Self::navigation_pages_bounds_for(&self.document, &self.store)
+    }
+
+    /// Returns the vertical camera surface offset `(min_y, max_y)` spanning only written pages
+    /// when in [`Layout::SemiInfinite`], or `None` for other layouts.
+    pub(crate) fn semi_infinite_vertical_scroll_limits_for(
+        document: &Document,
+        store: &StrokeStore,
+        camera: &Camera,
+    ) -> Option<(f64, f64)> {
+        if document.config.layout != Layout::SemiInfinite {
+            return None;
+        }
+        let format_h = document.config.format.height().max(1.0);
+        let keys = store.stroke_keys_as_rendered();
+        let (min_doc_y, max_doc_y) = if let Some(bounds) = store.bounds_for_strokes(&keys) {
+            let min_doc_y = ((bounds.mins[1] / format_h).floor() * format_h).max(0.0);
+            let max_doc_y = ((bounds.maxs[1] / format_h).ceil() * format_h).max(min_doc_y + format_h);
+            (min_doc_y, max_doc_y)
+        } else {
+            (0.0, format_h)
+        };
+        let zoom = camera.total_zoom();
+        let view_h = camera.size()[1];
+        let min_y = (min_doc_y - Document::SHADOW_WIDTH) * zoom;
+        let max_y = ((max_doc_y + Document::SHADOW_WIDTH) * zoom - view_h).max(min_y);
+        Some((min_y, max_y))
+    }
+
+    /// Returns vertical camera surface offset limits for arrow scrolling in semi-infinite layout.
+    pub fn semi_infinite_vertical_scroll_limits(&self) -> Option<(f64, f64)> {
+        Self::semi_infinite_vertical_scroll_limits_for(&self.document, &self.store, &self.camera)
     }
 
     /// Generates bounds which contain all pages on the doc with content, extended to fit the current format.
@@ -685,6 +744,64 @@ impl Engine {
             )
         };
         self.camera_set_offset_expand(new_offset)
+    }
+
+    /// Returns `(current_page, total_pages)` (1-based) for the current camera viewport.
+    pub fn current_page_info(&self) -> (usize, usize) {
+        let pages = self.navigation_pages_bounds();
+        let total = pages.len().max(1);
+        if pages.is_empty() {
+            return (1, 1);
+        }
+        let viewport = self.camera.viewport();
+        let center = viewport.center();
+
+        if let Some(idx) = pages.iter().position(|p| p.contains_local_point(center.into())) {
+            return (idx + 1, total);
+        }
+
+        // Fall back to the page nearest to the viewport center.
+        let nearest = pages
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                let da = (a.center() - center).length_squared();
+                let db = (b.center() - center).length_squared();
+                da.total_cmp(&db)
+            })
+            .map(|(idx, _)| idx)
+            .unwrap_or(0);
+
+        (nearest + 1, total)
+    }
+
+    /// Scrolls the camera to the given 1-based page number.
+    pub fn go_to_page(&mut self, page_num: usize, parent_width: Option<f64>) -> WidgetFlags {
+        let pages = self.navigation_pages_bounds();
+        if pages.is_empty() {
+            return WidgetFlags::default();
+        }
+        let idx = page_num.saturating_sub(1).min(pages.len() - 1);
+        let page = pages[idx];
+        let zoom = self.camera.zoom();
+
+        let x = if let Some(parent_width) = parent_width {
+            if page.extents()[0] * zoom <= parent_width {
+                (page.center()[0] * zoom) - parent_width * 0.5
+            } else {
+                (page.mins[0] - Document::SHADOW_WIDTH) * zoom
+            }
+        } else {
+            (page.mins[0] - Document::SHADOW_WIDTH) * zoom
+        };
+        let y = (page.mins[1] - Document::SHADOW_WIDTH) * zoom;
+
+        let widget_flags = if self.document.config.layout == Layout::SemiInfinite {
+            self.camera_set_offset(Vector2::new(x, y))
+        } else {
+            self.camera_set_offset_expand(Vector2::new(x, y))
+        };
+        widget_flags | self.update_rendering_current_viewport()
     }
 
     /// Resize the doc when in autoexpanding layouts. called e.g. when finishing a new stroke.

@@ -22,7 +22,9 @@ use rnote_engine::pens::PenStyle;
 use rnote_engine::pens::pensconfig::brushconfig::BrushStyle;
 use rnote_engine::pens::pensconfig::shaperconfig::ShaperStyle;
 use rnote_engine::{WidgetFlags, engine::EngineTask};
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Duration;
 use tracing::{debug, error};
 
@@ -292,6 +294,258 @@ impl RnAppWindow {
         import_controller.add_shortcut(import_shortcut);
         self.add_controller(import_controller);
 
+        // Window-level arrow navigation so Up/Down smoothly scroll and Left/Right
+        // jump page-by-page immediately without having to click into the canvas first.
+        fn apply_vertical_arrow_step(canvas: &RnCanvas, step: f64, y_limits: Option<(f64, f64)>) {
+            let offset = canvas.engine_ref().camera.offset();
+            let widget_flags = if let Some((min_y, max_y)) = y_limits {
+                let new_y = if step > 0.0 {
+                    (offset.y + step).min(max_y.max(offset.y))
+                } else {
+                    (offset.y + step).max(min_y.min(offset.y))
+                };
+                canvas
+                    .engine_mut()
+                    .camera_set_offset(Vector2::new(offset.x, new_y))
+            } else {
+                canvas
+                    .engine_mut()
+                    .camera_set_offset_expand(Vector2::new(offset.x, offset.y + step))
+            };
+            canvas.emit_handle_widget_flags(widget_flags);
+        }
+
+        let held_arrow_dir = Rc::new(Cell::new(0_i8));
+        let held_arrow_fast = Rc::new(Cell::new(false));
+        let arrow_timer_running = Rc::new(Cell::new(false));
+        let held_arrow_y_limits: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
+
+        let arrow_controller = gtk4::EventControllerKey::new();
+        arrow_controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
+
+        arrow_controller.connect_key_pressed(clone!(
+            #[weak(rename_to = window)]
+            self,
+            #[strong]
+            held_arrow_dir,
+            #[strong]
+            held_arrow_fast,
+            #[strong]
+            arrow_timer_running,
+            #[strong]
+            held_arrow_y_limits,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, modifiers| {
+                if modifiers.intersects(
+                    gdk::ModifierType::ALT_MASK
+                        | gdk::ModifierType::SUPER_MASK
+                        | gdk::ModifierType::SHIFT_MASK,
+                ) {
+                    return glib::Propagation::Proceed;
+                }
+
+                let is_arrow = matches!(
+                    key,
+                    gdk::Key::Up
+                        | gdk::Key::KP_Up
+                        | gdk::Key::Down
+                        | gdk::Key::KP_Down
+                        | gdk::Key::Left
+                        | gdk::Key::KP_Left
+                        | gdk::Key::Right
+                        | gdk::Key::KP_Right
+                );
+                if !is_arrow {
+                    return glib::Propagation::Proceed;
+                }
+
+                // Never hijack arrow keys from text inputs, dropdowns, or popovers.
+                if let Some(focus_widget) = gtk4::prelude::GtkWindowExt::focus(&window)
+                    && (focus_widget.is::<gtk4::Editable>()
+                        || focus_widget.is::<gtk4::TextView>()
+                        || focus_widget.is::<gtk4::DropDown>()
+                        || focus_widget.ancestor(gtk4::Editable::static_type()).is_some()
+                        || focus_widget.ancestor(gtk4::TextView::static_type()).is_some()
+                        || focus_widget.ancestor(gtk4::DropDown::static_type()).is_some()
+                        || focus_widget.ancestor(gtk4::Popover::static_type()).is_some())
+                {
+                    return glib::Propagation::Proceed;
+                }
+
+                let Some(canvas) = window.active_tab_canvas() else {
+                    return glib::Propagation::Proceed;
+                };
+                if canvas.imp().text_input_enabled.get() {
+                    return glib::Propagation::Proceed;
+                }
+
+                let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
+                match key {
+                    gdk::Key::Left | gdk::Key::KP_Left => {
+                        if ctrl {
+                            let step = -canvas.engine_ref().camera.size()[0] * 0.25;
+                            let offset = canvas.engine_ref().camera.offset();
+                            let new_offset = Vector2::new(offset.x + step, offset.y);
+                            let is_semi_infinite = canvas.engine_ref().document.config.layout
+                                == rnote_engine::document::Layout::SemiInfinite;
+                            let mut widget_flags = if is_semi_infinite {
+                                canvas.engine_mut().camera_set_offset(new_offset)
+                            } else {
+                                canvas.engine_mut().camera_set_offset_expand(new_offset)
+                            };
+                            widget_flags
+                                |= canvas.engine_mut().update_rendering_current_viewport();
+                            canvas.emit_handle_widget_flags(widget_flags);
+                        } else {
+                            let (curr, _) = canvas.engine_ref().current_page_info();
+                            if curr > 1 {
+                                window.jump_to_page(curr - 1);
+                            }
+                        }
+                        glib::Propagation::Stop
+                    }
+                    gdk::Key::Right | gdk::Key::KP_Right => {
+                        if ctrl {
+                            let step = canvas.engine_ref().camera.size()[0] * 0.25;
+                            let offset = canvas.engine_ref().camera.offset();
+                            let new_offset = Vector2::new(offset.x + step, offset.y);
+                            let is_semi_infinite = canvas.engine_ref().document.config.layout
+                                == rnote_engine::document::Layout::SemiInfinite;
+                            let mut widget_flags = if is_semi_infinite {
+                                canvas.engine_mut().camera_set_offset(new_offset)
+                            } else {
+                                canvas.engine_mut().camera_set_offset_expand(new_offset)
+                            };
+                            widget_flags
+                                |= canvas.engine_mut().update_rendering_current_viewport();
+                            canvas.emit_handle_widget_flags(widget_flags);
+                        } else {
+                            let (curr, total) = canvas.engine_ref().current_page_info();
+                            if curr < total {
+                                window.jump_to_page(curr + 1);
+                            }
+                        }
+                        glib::Propagation::Stop
+                    }
+                    gdk::Key::Up | gdk::Key::KP_Up | gdk::Key::Down | gdk::Key::KP_Down => {
+                        let dir: i8 =
+                            if matches!(key, gdk::Key::Up | gdk::Key::KP_Up) { -1 } else { 1 };
+                        held_arrow_dir.set(dir);
+                        held_arrow_fast.set(ctrl);
+
+                        if !arrow_timer_running.get() {
+                            let y_limits =
+                                canvas.engine_ref().semi_infinite_vertical_scroll_limits();
+                            held_arrow_y_limits.set(y_limits);
+
+                            let step = f64::from(dir) * if ctrl { 72.0 } else { 36.0 };
+                            apply_vertical_arrow_step(&canvas, step, y_limits);
+
+                            arrow_timer_running.set(true);
+                            glib::timeout_add_local(
+                                Duration::from_millis(16),
+                                clone!(
+                                    #[weak]
+                                    window,
+                                    #[strong]
+                                    held_arrow_dir,
+                                    #[strong]
+                                    held_arrow_fast,
+                                    #[strong]
+                                    arrow_timer_running,
+                                    #[strong]
+                                    held_arrow_y_limits,
+                                    #[upgrade_or]
+                                    glib::ControlFlow::Break,
+                                    move || {
+                                        let dir = held_arrow_dir.get();
+                                        let Some(canvas) = window.active_tab_canvas() else {
+                                            held_arrow_dir.set(0);
+                                            held_arrow_y_limits.set(None);
+                                            arrow_timer_running.set(false);
+                                            return glib::ControlFlow::Break;
+                                        };
+                                        if dir == 0
+                                            || !window.is_active()
+                                            || canvas.imp().text_input_enabled.get()
+                                        {
+                                            held_arrow_dir.set(0);
+                                            held_arrow_y_limits.set(None);
+                                            arrow_timer_running.set(false);
+                                            let widget_flags = canvas
+                                                .engine_mut()
+                                                .update_rendering_current_viewport();
+                                            canvas.emit_handle_widget_flags(widget_flags);
+                                            return glib::ControlFlow::Break;
+                                        }
+
+                                        let step = f64::from(dir)
+                                            * if held_arrow_fast.get() { 84.0 } else { 42.0 };
+                                        apply_vertical_arrow_step(
+                                            &canvas,
+                                            step,
+                                            held_arrow_y_limits.get(),
+                                        );
+                                        glib::ControlFlow::Continue
+                                    }
+                                ),
+                            );
+                        }
+                        glib::Propagation::Stop
+                    }
+                    _ => glib::Propagation::Proceed,
+                }
+            }
+        ));
+
+        arrow_controller.connect_key_released(clone!(
+            #[strong]
+            held_arrow_dir,
+            #[strong]
+            held_arrow_fast,
+            #[strong]
+            held_arrow_y_limits,
+            move |_, key, _, _| {
+                match key {
+                    gdk::Key::Up | gdk::Key::KP_Up => {
+                        if held_arrow_dir.get() == -1 {
+                            held_arrow_dir.set(0);
+                            held_arrow_y_limits.set(None);
+                        }
+                    }
+                    gdk::Key::Down | gdk::Key::KP_Down => {
+                        if held_arrow_dir.get() == 1 {
+                            held_arrow_dir.set(0);
+                            held_arrow_y_limits.set(None);
+                        }
+                    }
+                    gdk::Key::Control_L | gdk::Key::Control_R => {
+                        held_arrow_fast.set(false);
+                    }
+                    _ => {}
+                }
+            }
+        ));
+
+        self.connect_is_active_notify(clone!(
+            #[strong]
+            held_arrow_dir,
+            #[strong]
+            held_arrow_fast,
+            #[strong]
+            held_arrow_y_limits,
+            move |win| {
+                if !win.is_active() {
+                    held_arrow_dir.set(0);
+                    held_arrow_fast.set(false);
+                    held_arrow_y_limits.set(None);
+                }
+            }
+        ));
+
+        self.add_controller(arrow_controller);
+
         if !self.app().settings_schema_found() {
             // Display an error toast if settings schema could not be found
             self.overlays().dispatch_toast_error(&gettext(
@@ -375,12 +629,16 @@ impl RnAppWindow {
         if widget_flags.view_modified {
             canvas.queue_allocate();
         }
+        if widget_flags.view_modified || widget_flags.resize || widget_flags.zoomed {
+            self.refresh_page_indicators(canvas);
+        }
         if widget_flags.zoomed_temporarily {
             let total_zoom = canvas.engine_ref().camera.total_zoom();
 
             self.main_header()
                 .canvasmenu()
                 .refresh_zoom_reset_label(total_zoom);
+            self.refresh_page_indicators(&canvas);
             canvas.queue_resize();
         }
         if widget_flags.zoomed {
@@ -391,6 +649,7 @@ impl RnAppWindow {
             self.main_header()
                 .canvasmenu()
                 .refresh_zoom_reset_label(total_zoom);
+            self.refresh_page_indicators(&canvas);
             canvas.queue_resize();
         }
         if widget_flags.deselect_color_setters {
@@ -466,6 +725,32 @@ impl RnAppWindow {
     }
 
     /// Get the active (selected) tab page child.
+    pub(crate) fn jump_to_page(&self, page_num: usize) {
+        let Some(canvas) = self.active_tab_canvas() else {
+            return;
+        };
+        let parent_width = canvas.parent().map(|p| p.width() as f64);
+        let widget_flags = canvas.engine_mut().go_to_page(page_num, parent_width);
+        self.handle_widget_flags(widget_flags, &canvas);
+    }
+
+    pub(crate) fn refresh_page_indicators(&self, canvas: &RnCanvas) {
+        let Some(active) = self.active_tab_canvas() else {
+            return;
+        };
+        if &active != canvas {
+            return;
+        }
+        let (current, total) = canvas.engine_ref().current_page_info();
+        self.imp()
+            .ai_chat_panel
+            .get()
+            .refresh_page_indicator(current, total);
+        self.main_header()
+            .canvasmenu()
+            .refresh_page_indicator(current, total);
+    }
+
     pub(crate) fn active_tab_wrapper(&self) -> Option<RnCanvasWrapper> {
         self.active_tab_page()
             .map(|c| c.child().downcast::<RnCanvasWrapper>().unwrap())
@@ -860,6 +1145,7 @@ impl RnAppWindow {
             self.main_header()
                 .canvasmenu()
                 .refresh_zoom_reset_label(total_zoom);
+            self.refresh_page_indicators(&canvas);
             self.set_pen_style(pen_style);
             self.set_pen_sounds(pen_sounds);
             self.set_snap_positions(snap_positions);

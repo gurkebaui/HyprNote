@@ -1108,8 +1108,7 @@ pub fn openai_tools_schema() -> serde_json::Value {
         ("rnote_grep_pages", "Search across all pages' HTML code (text, handwriting, shapes, HTML/CSS/JS artifacts) for a query string. Works like grep_search.", json!({ "type": "object", "required": ["query"], "properties": { "query": { "type": "string" }, "file_path": { "type": "string" } } })),
         ("rnote_edit_page", "Edit a page's HTML code via search-and-replace (target -> replacement) and sync changes live to the open document or .rnote file on disk. Works like edit_file.", json!({ "type": "object", "required": ["page_index", "target", "replacement"], "properties": { "page_index": { "type": "integer" }, "target": { "type": "string" }, "replacement": { "type": "string" }, "file_path": { "type": "string" } } })),
         ("rnote_write_page", "Replace the full HTML of a page and sync changes live to the open document or .rnote file on disk. Works like write_file.", json!({ "type": "object", "required": ["page_index", "html"], "properties": { "page_index": { "type": "integer" }, "html": { "type": "string" }, "file_path": { "type": "string" } } })),
-        ("rnote_render_page", "Render a single page (0-based page_index) as PNG for visual inspection (defaults to bitmap_scalefactor=0.5 for speed). Optional file_path targets a closed .rnote file or matching open tab.", json!({ "type": "object", "required": ["page_index"], "properties": { "page_index": { "type": "integer" }, "bitmap_scalefactor": { "type": "number", "default": 0.5 }, "file_path": { "type": "string" } } })),
-        ("rnote_ocr_page", "Transcribe handwriting and printed text on a page with OCR (0-based page_index) as plain text. Use ONLY when necessary (e.g. if your model lacks vision or you strictly need raw text across pages); prefer `rnote_render_page` when you can inspect the rendered image directly. Optional language hint (default 'de') and bitmap_scalefactor (default 1.0).", json!({ "type": "object", "required": ["page_index"], "properties": { "page_index": { "type": "integer" }, "bitmap_scalefactor": { "type": "number", "default": 1.0 }, "language": { "type": "string", "default": "de" } } })),
+        ("rnote_render_page", "Render a single page (0-based page_index) as PNG for visual inspection (defaults to bitmap_scalefactor=1.0). Optional file_path targets a closed .rnote file or matching open tab.", json!({ "type": "object", "required": ["page_index"], "properties": { "page_index": { "type": "integer" }, "bitmap_scalefactor": { "type": "number", "default": 1.0 }, "file_path": { "type": "string" } } })),
     ];
     serde_json::Value::Array(
         tools
@@ -1210,7 +1209,15 @@ pub fn execute_engine_tool_ref(
         }
         "rnote_list_pages" => {
             let pages = crate::page_html::list_pages_summary(engine);
-            Ok((serde_json::json!({ "pages": pages }), WidgetFlags::default()))
+            let (current_page, total_pages) = engine.current_page_info();
+            Ok((
+                serde_json::json!({
+                    "current_page": current_page,
+                    "total_pages": total_pages,
+                    "pages": pages,
+                }),
+                WidgetFlags::default(),
+            ))
         }
         "rnote_read_page" => {
             let page_index = match args.get("page_index").and_then(|v| v.as_u64()) {
@@ -1531,7 +1538,7 @@ mod tests {
             &serde_json::json!({ "pattern": "grid" }),
         )
         .unwrap();
-        assert_eq!(openai_tools_schema().as_array().unwrap().len(), 20);
+        assert_eq!(openai_tools_schema().as_array().unwrap().len(), 19);
     }
 
     #[test]

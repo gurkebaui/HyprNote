@@ -127,7 +127,7 @@ impl Arrow {
     /// Optionally add the stroke width to adjust the length of the line.
     pub fn compute_lline(&self, stroke_width: Option<f64>) -> Vector2 {
         let vec_a =
-            self.compute_stem_direction_vector() * Self::compute_tip_lines_length(stroke_width);
+            self.compute_stem_direction_vector() * self.compute_tip_lines_length(stroke_width);
         DRot2::new(Self::TIP_LINES_STEM_OBTUSE_ANGLE) * vec_a + self.tip
     }
 
@@ -136,7 +136,7 @@ impl Arrow {
     /// Optionally add the stroke width to adjust the length of the line.
     pub fn compute_rline(&self, stroke_width: Option<f64>) -> Vector2 {
         let vec_b =
-            self.compute_stem_direction_vector() * Self::compute_tip_lines_length(stroke_width);
+            self.compute_stem_direction_vector() * self.compute_tip_lines_length(stroke_width);
         DRot2::new(-Self::TIP_LINES_STEM_OBTUSE_ANGLE) * vec_b + self.tip
     }
 
@@ -159,9 +159,41 @@ impl Arrow {
 
     /// Compute the length of the tip lines.
     ///
-    /// Optionally add the stroke width to adjust the length of the line.
-    fn compute_tip_lines_length(stroke_width: Option<f64>) -> f64 {
-        let factor = stroke_width.unwrap_or(0.0);
-        Self::TIP_LINES_DEFAULT_LENGTH * (1.0 + 0.18 * factor)
+    /// Scales with the arrow length so long arrows get a proportionally larger
+    /// head while short arrows keep a sane, bounded one. Stroke width is still
+    /// taken into account for thick strokes.
+    fn compute_tip_lines_length(&self, stroke_width: Option<f64>) -> f64 {
+        let stem_length = (self.tip - self.start).length();
+        let stroke_factor = 1.0 + 0.18 * stroke_width.unwrap_or(0.0).max(0.0);
+        let proportional = stem_length * 0.18 * stroke_factor;
+        let minimum = Self::TIP_LINES_DEFAULT_LENGTH * stroke_factor * 0.5;
+        let maximum = (stem_length * 0.45).max(1.0);
+
+        proportional.max(minimum).min(maximum).max(1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tip_length_scales_with_arrow_length() {
+        let short = Arrow::new(Vector2::ZERO, Vector2::new(40.0, 0.0));
+        let long = Arrow::new(Vector2::ZERO, Vector2::new(400.0, 0.0));
+
+        let short_tip = short.compute_tip_lines_length(None);
+        let long_tip = long.compute_tip_lines_length(None);
+        assert!(long_tip > short_tip * 5.0, "{short_tip} -> {long_tip}");
+        assert!(short_tip <= 40.0 * 0.45, "tip longer than stem: {short_tip}");
+        assert!(long_tip <= 400.0 * 0.45, "tip longer than stem: {long_tip}");
+    }
+
+    #[test]
+    fn thick_strokes_get_slightly_longer_tips() {
+        let arrow = Arrow::new(Vector2::ZERO, Vector2::new(200.0, 0.0));
+        let thin = arrow.compute_tip_lines_length(None);
+        let thick = arrow.compute_tip_lines_length(Some(4.0));
+        assert!(thick > thin);
     }
 }

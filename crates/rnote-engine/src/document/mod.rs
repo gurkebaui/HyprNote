@@ -113,8 +113,7 @@ impl Document {
                 widget_flags.resize |= self.resize_doc_continuous_vertical_layout(store);
             }
             Layout::SemiInfinite => {
-                widget_flags.resize |=
-                    self.resize_doc_semi_infinite_layout(camera.viewport(), store, true);
+                widget_flags.resize |= self.resize_doc_semi_infinite_layout(store);
             }
             Layout::Infinite => {
                 widget_flags.resize |=
@@ -138,8 +137,7 @@ impl Document {
                 widget_flags.resize |= self.resize_doc_continuous_vertical_layout(store);
             }
             Layout::SemiInfinite => {
-                widget_flags.resize |=
-                    self.resize_doc_semi_infinite_layout(camera.viewport(), store, true);
+                widget_flags.resize |= self.resize_doc_semi_infinite_layout(store);
             }
             Layout::Infinite => {
                 widget_flags.resize |=
@@ -156,13 +154,8 @@ impl Document {
     ) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
         match self.config.layout {
-            Layout::FixedSize | Layout::ContinuousVertical => {
+            Layout::FixedSize | Layout::ContinuousVertical | Layout::SemiInfinite => {
                 // not resizing in these modes, the size is not dependent on the camera
-            }
-            Layout::SemiInfinite => {
-                // only expand, don't resize to fit content
-                widget_flags.resize |=
-                    self.resize_doc_semi_infinite_layout(camera.viewport(), store, false);
             }
             Layout::Infinite => {
                 // only expand, don't resize to fit content
@@ -237,44 +230,25 @@ impl Document {
         )
     }
 
-    /// Resizes the document to include the viewport for the semi-infinite layout mode.
-    ///
-    /// if `include_content` is set, this also expands to included the content.
-    /// The computation will then get more expensive, though.
+    /// Resizes the document to fit the written content plus at most one empty page
+    /// to the right and bottom for the semi-infinite layout mode.
     ///
     /// Returns true if a resize happened.
     #[must_use = "Determines if the resize flag should be set"]
-    fn resize_doc_semi_infinite_layout(
-        &mut self,
-        viewport: Aabb,
-        store: &StrokeStore,
-        include_content: bool,
-    ) -> bool {
-        let padding_horizontal = self.config.format.width() * 2.0;
-        let padding_vertical = self.config.format.height() * 2.0;
-        let padding = Vector2::new(padding_horizontal, padding_vertical);
+    fn resize_doc_semi_infinite_layout(&mut self, store: &StrokeStore) -> bool {
+        let format_w = self.config.format.width().max(1.0);
+        let format_h = self.config.format.height().max(1.0);
+        let keys = store.stroke_keys_as_rendered();
 
-        let mut new_bounds = self.bounds();
-        let mut minimum_bounds = viewport.extend_right_and_bottom_by(padding);
-        minimum_bounds.mins = minimum_bounds.mins.max(new_bounds.mins);
-
-        if !new_bounds.contains(&minimum_bounds) {
-            // Extend the bounds further than necessary, so that we don't trigger
-            // a resize again immediately when the viewport is slightly moved
-            new_bounds.merge(&minimum_bounds.extend_right_and_bottom_by(padding));
-        }
-
-        if include_content {
-            let keys = store.stroke_keys_as_rendered();
-            let content_bounds = if let Some(content_bounds) = store.bounds_for_strokes(&keys) {
-                content_bounds.extend_right_and_bottom_by(padding)
-            } else {
-                // If doc is empty, resize to one page with the format size
-                Aabb::new(Vector2::ZERO, self.config.format.size())
-                    .extend_right_and_bottom_by(padding)
-            };
-            new_bounds.merge(&content_bounds);
-        }
+        let (new_width, new_height) = if let Some(content_bounds) = store.bounds_for_strokes(&keys)
+        {
+            let written_w = (content_bounds.maxs[0].max(1.0) / format_w).ceil() * format_w;
+            let written_h = (content_bounds.maxs[1].max(1.0) / format_h).ceil() * format_h;
+            (written_w + format_w, written_h + format_h)
+        } else {
+            // If doc is empty, keep just the initial empty page
+            (format_w, format_h)
+        };
 
         set_dimensions_checked(
             &mut self.x,
@@ -283,8 +257,8 @@ impl Document {
             &mut self.height,
             0.,
             0.,
-            new_bounds.maxs[0],
-            new_bounds.maxs[1],
+            new_width,
+            new_height,
         )
     }
 

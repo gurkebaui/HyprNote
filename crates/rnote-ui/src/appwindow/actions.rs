@@ -1083,15 +1083,44 @@ impl RnAppWindow {
 
         // Clipboard copy
         action_clipboard_copy.connect_activate(clone!(#[weak(rename_to=appwindow)] self, move |_, _| {
-            if let Some(focus) = gtk4::prelude::GtkWindowExt::focus(&appwindow)
-                && (focus.downcast_ref::<gtk4::Editable>().is_some()
-                    || focus.downcast_ref::<gtk4::TextView>().is_some()
-                    || focus
-                        .downcast_ref::<gtk4::Label>()
-                        .is_some_and(|l| l.is_selectable()))
-            {
-                let _ = focus.activate_action("clipboard.copy", None);
-                return;
+            if let Some(focus) = gtk4::prelude::GtkWindowExt::focus(&appwindow) {
+                if let Some(label) = focus.downcast_ref::<gtk4::Label>()
+                    && let Some((start, end)) = label.selection_bounds()
+                    && start != end
+                {
+                    let (s, e) = (start.min(end) as usize, start.max(end) as usize);
+                    let selected: String = label
+                        .text()
+                        .chars()
+                        .skip(s)
+                        .take(e - s)
+                        .collect();
+                    if !selected.is_empty() {
+                        appwindow.clipboard().set_text(&selected);
+                        return;
+                    }
+                } else if let Some(tv) = focus.downcast_ref::<gtk4::TextView>() {
+                    let buffer = tv.buffer();
+                    if buffer.has_selection() {
+                        buffer.copy_clipboard(&appwindow.clipboard());
+                        return;
+                    }
+                } else if let Some(editable) = focus.downcast_ref::<gtk4::Editable>()
+                    && let Some((start, end)) = editable.selection_bounds()
+                    && start != end
+                {
+                    let (s, e) = (start.min(end) as usize, start.max(end) as usize);
+                    let selected: String = editable
+                        .text()
+                        .chars()
+                        .skip(s)
+                        .take(e - s)
+                        .collect();
+                    if !selected.is_empty() {
+                        appwindow.clipboard().set_text(&selected);
+                        return;
+                    }
+                }
             }
             glib::spawn_future_local(clone!(#[weak] appwindow, async move {
                 let Some(canvas) = appwindow.active_tab_canvas()

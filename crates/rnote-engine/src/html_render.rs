@@ -143,8 +143,41 @@ fn ensure_svg_xmlns(svg: &str) -> Cow<'_, str> {
     }
 }
 
-fn find_headless_browser() -> Option<&'static str> {
-    static CACHED_BROWSER: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+#[derive(Debug, Clone, Copy)]
+enum HeadlessBrowser {
+    Binary(&'static str),
+    Flatpak(&'static str),
+}
+
+impl std::fmt::Display for HeadlessBrowser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Binary(bin) => f.write_str(bin),
+            Self::Flatpak(app_id) => write!(f, "flatpak:{app_id}"),
+        }
+    }
+}
+
+impl HeadlessBrowser {
+    fn command(&self, extra_dir: Option<&std::path::Path>) -> Command {
+        match self {
+            Self::Binary(bin) => Command::new(bin),
+            Self::Flatpak(app_id) => {
+                let mut cmd = Command::new("flatpak");
+                cmd.arg("run");
+                if let Some(dir) = extra_dir {
+                    cmd.arg(format!("--filesystem={}", dir.display()));
+                }
+                cmd.arg(app_id);
+                cmd
+            }
+        }
+    }
+}
+
+fn find_headless_browser() -> Option<HeadlessBrowser> {
+    static CACHED_BROWSER: std::sync::OnceLock<Option<HeadlessBrowser>> =
+        std::sync::OnceLock::new();
     if let Some(cached) = CACHED_BROWSER.get() {
         return *cached;
     }
@@ -153,7 +186,14 @@ fn find_headless_browser() -> Option<&'static str> {
         "chromium-browser",
         "google-chrome",
         "google-chrome-stable",
+        "brave-browser",
         "msedge",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/usr/bin/google-chrome",
+        "/opt/google/chrome/chrome",
+        "/opt/brave.com/brave/brave",
+        "/opt/microsoft/msedge/msedge",
     ];
     for bin in CANDIDATES {
         if Command::new(bin)
@@ -161,8 +201,28 @@ fn find_headless_browser() -> Option<&'static str> {
             .output()
             .is_ok_and(|out| out.status.success())
         {
-            let _ = CACHED_BROWSER.set(Some(*bin));
-            return Some(*bin);
+            let found = HeadlessBrowser::Binary(bin);
+            let _ = CACHED_BROWSER.set(Some(found));
+            return Some(found);
+        }
+    }
+    const FLATPAK_CANDIDATES: &[&str] = &[
+        "com.google.Chrome",
+        "org.chromium.Chromium",
+        "com.brave.Browser",
+        "com.microsoft.Edge",
+    ];
+    for app_id in FLATPAK_CANDIDATES {
+        if Command::new("flatpak")
+            .args(["info", app_id])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            let found = HeadlessBrowser::Flatpak(app_id);
+            let _ = CACHED_BROWSER.set(Some(found));
+            return Some(found);
         }
     }
     let _ = CACHED_BROWSER.set(None);
@@ -307,7 +367,8 @@ pub fn render_html_artifact(
         .replace(' ', "%20");
     let url_arg = format!("file://{encoded_path}");
 
-    let mut child = Command::new(browser)
+    let mut child = browser
+        .command(Some(tmp_dir.path()))
         .args([
             "--headless",
             "--no-sandbox",
@@ -377,7 +438,7 @@ pub fn render_html_artifact(
 }
 
 fn capture_animated_frames_cdp(
-    browser: &str,
+    browser: HeadlessBrowser,
     full_html: &str,
     w_px: u32,
     h_px: u32,
@@ -415,7 +476,8 @@ fn capture_animated_frames_cdp(
     let data_dir_arg = format!("--user-data-dir={}", user_data.path().display());
     let url_arg = format!("http://127.0.0.1:{http_port}/");
 
-    let mut child = Command::new(browser)
+    let mut child = browser
+        .command(Some(user_data.path()))
         .args([
             "--headless",
             "--no-sandbox",

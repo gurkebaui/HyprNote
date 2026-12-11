@@ -708,6 +708,12 @@ impl Brush {
         };
         engine_view.animation.request_redraw();
 
+        let shaper_line_cap = engine_view
+            .config
+            .pens_config
+            .shaper_config
+            .smooth_options
+            .line_cap;
         let mut style = real_style;
         // Shapes are not implemented for the textured style, use a smooth style
         // with the same width and color instead.
@@ -716,7 +722,10 @@ impl Brush {
             smooth.stroke_width = options.stroke_width;
             smooth.stroke_color = options.stroke_color;
             smooth.fill_color = None;
+            smooth.update_line_cap(shaper_line_cap);
             style = Style::Smooth(smooth);
+        } else if let Style::Smooth(ref mut smooth) = style {
+            smooth.update_line_cap(shaper_line_cap);
         }
 
         if let Some(stroke) = engine_view.store.get_stroke_mut(current_stroke_key) {
